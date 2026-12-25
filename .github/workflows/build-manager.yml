@@ -176,8 +176,8 @@ jobs:
 
       - name: Build APK
         run: |
-          export KSU_PACKAGE_NAME="com.ganti.namapaket"
-          export KSU_NAME="NamaAppBaru"
+          export KSU_PACKAGE_NAME="kwta.ahuxorb.kecrz"
+          export KSU_NAME="Manager"
           build_args=("-Pcommit=${{ steps.commit.outputs.COMMIT_SHA }}" "-PKSU_PACKAGE_NAME=$KSU_PACKAGE_NAME" "-PKSU_NAME=$KSU_NAME")
 
           manager_build_type="${{ matrix.build_type }}"
