@@ -5,16 +5,7 @@ on:
   push:
     paths:
       - '.github/workflows/build-manager.yml'
-      - '.github/workflows/build-lkm.yml'
-      - '.github/workflows/ddk-lkm.yml'
-      - '.github/workflows/ksud.yml'
-      - '.github/workflows/ksuinit.yml'
-      - '.github/scripts/repack-ksud.py'
-      - '.github/riscv64-cargo.toml'
       - 'manager/**'
-      - 'kernel/**'
-      - 'userspace/**'
-      - 'scripts/ksubot.py'
   pull_request:
   workflow_call:
 
@@ -55,24 +46,18 @@ jobs:
         env:
           STORE_PASS: ${{ steps.gen.outputs.keystore_password }}
         run: |
-          # Export DER certificate
           keytool -exportcert \
             -alias pr-key \
             -keystore pr-key.jks \
             -storepass "$STORE_PASS" \
             -file pr-cert.der
 
-          # Calculate size in hex
           SIZE_DEC=$(stat -c%s pr-cert.der)
           SIZE_HEX=$(printf '0x%04x' "$SIZE_DEC")
           echo "expected_size=$SIZE_HEX" >> $GITHUB_OUTPUT
 
-          # Calculate SHA256 hash
           HASH=$(sha256sum pr-cert.der | awk '{print $1}')
           echo "expected_hash=$HASH" >> $GITHUB_OUTPUT
-
-          echo "Certificate size: $SIZE_HEX ($SIZE_DEC bytes)"
-          echo "Certificate hash: $HASH"
 
   build-lkm:
     needs: prepare
@@ -110,7 +95,6 @@ jobs:
         include:
           - target: aarch64-linux-android
             arch: aarch64
-          # ARMv7 userspace can run on an ARM64 kernel.
           - target: armv7-linux-androideabi
             arch: aarch64
           - target: x86_64-linux-android
@@ -145,8 +129,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build_type: [ "release", "debug" ]
-        build_variant: [ "mobile", "wear" ]
+        build_type: [ "release" ]
+        build_variant: [ "mobile" ]
     defaults:
       run:
         working-directory: ./manager
@@ -179,21 +163,6 @@ jobs:
             echo "${{ secrets.KEYSTORE }}" | base64 -d > key.jks
           fi
 
-      - name: Write PR key
-        if: github.event_name == 'pull_request'
-        env:
-          PR_KEYSTORE: ${{ needs.prepare.outputs.keystore }}
-          PR_KEYSTORE_PASSWORD: ${{ needs.prepare.outputs.keystore_password }}
-          PR_KEY_PASSWORD: ${{ needs.prepare.outputs.key_password }}
-        run: |
-          echo "$PR_KEYSTORE" | base64 -d > pr-key.jks
-          {
-            echo KEYSTORE_PASSWORD="$PR_KEYSTORE_PASSWORD"
-            echo KEY_ALIAS='pr-key'
-            echo KEY_PASSWORD="$PR_KEY_PASSWORD"
-            echo KEYSTORE_FILE='pr-key.jks'
-          } >> gradle.properties
-      
       - name: Setup Java
         uses: actions/setup-java@v6
         with:
@@ -207,15 +176,9 @@ jobs:
 
       - name: Build APK
         run: |
-          build_args=("-Pcommit=${{ steps.commit.outputs.COMMIT_SHA }}")
-          if [ "${{ github.event_name }}" == "pull_request" ]; then
-            export KSU_PACKAGE_NAME="com.resukisu.resukisu.pr${{github.event.pull_request.number}}"
-            build_args+=(-PIS_PR_BUILD=true "-PKSU_PACKAGE_NAME=$KSU_PACKAGE_NAME")
-          elif [ "${{ github.ref_type }}" != "tag" ] && [ "${{ github.ref_name }}" != "main" ]; then
-            export KSU_PACKAGE_NAME="com.resukisu.resukisu.dev"
-            export KSU_NAME="BakaSU-DEV"
-            build_args+=("-PKSU_PACKAGE_NAME=$KSU_PACKAGE_NAME" "-PKSU_NAME=$KSU_NAME")
-          fi
+          export KSU_PACKAGE_NAME="com.ganti.namapaket"
+          export KSU_NAME="NamaAppBaru"
+          build_args=("-Pcommit=${{ steps.commit.outputs.COMMIT_SHA }}" "-PKSU_PACKAGE_NAME=$KSU_PACKAGE_NAME" "-PKSU_NAME=$KSU_NAME")
 
           manager_build_type="${{ matrix.build_type }}"
           ./gradlew --build-cache ":${{ matrix.build_variant }}:assemble${manager_build_type^}" "${build_args[@]}"
@@ -226,13 +189,6 @@ jobs:
           name: Manager-gradle-${{ matrix.build_variant }}-${{ matrix.build_type }}
           path: manager/${{ matrix.build_variant }}/build/outputs/apk/${{ matrix.build_type }}/*.apk
 
-      - name: Upload mappings
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.build_variant == 'wear' && 'Wear-Manager-mapping' || 'Manager-mapping' }}
-          path: manager/${{ matrix.build_variant }}/build/outputs/mapping/${{ matrix.build_type }}/
-          if-no-files-found: ignore
-
   repack-manager:
     if: always() && needs.build-manager.result == 'success' && needs.repack-ksud.result == 'success'
     needs: [build-manager, repack-ksud, prepare]
@@ -240,8 +196,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build_type: [ "release", "debug" ]
-        build_variant: [ "mobile", "wear" ]
+        build_type: [ "release" ]
+        build_variant: [ "mobile" ]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -278,10 +234,8 @@ jobs:
           name: ksud-riscv64-linux-android
           path: artifacts/ksud-riscv64-linux-android
 
-
       - name: Place manager apk and ksud artifacts
         run: |
-          # The upstream repacker reads this staging path independently of the Gradle modules.
           mkdir -p manager/app/build/outputs/apk/${{ matrix.build_type }}
           cp -f artifacts/manager/*.apk manager/app/build/outputs/apk/${{ matrix.build_type }}/
 
@@ -304,31 +258,19 @@ jobs:
 
       - name: Prepare signing inputs
         env:
-          PR_KEYSTORE: ${{ needs.prepare.outputs.keystore }}
-          PR_KEYSTORE_PASSWORD: ${{ needs.prepare.outputs.keystore_password }}
-          PR_KEY_PASSWORD: ${{ needs.prepare.outputs.key_password }}
           PROD_KEYSTORE: ${{ secrets.KEYSTORE }}
           PROD_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           PROD_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           PROD_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "$PR_KEYSTORE" | base64 -d > pr-key.jks
-            echo "SIGN_KEYSTORE_FILE=pr-key.jks" >> $GITHUB_ENV
-            echo "SIGN_KEY_ALIAS=pr-key" >> $GITHUB_ENV
-            echo "SIGN_KEYSTORE_PASSWORD=$PR_KEYSTORE_PASSWORD" >> $GITHUB_ENV
-            echo "SIGN_KEY_PASSWORD=$PR_KEY_PASSWORD" >> $GITHUB_ENV
-          else
-            test -n "$PROD_KEYSTORE"
-            echo "$PROD_KEYSTORE" | base64 -d > key.jks
-            echo "SIGN_KEYSTORE_FILE=key.jks" >> $GITHUB_ENV
-            echo "SIGN_KEY_ALIAS=$PROD_KEY_ALIAS" >> $GITHUB_ENV
-            echo "SIGN_KEYSTORE_PASSWORD=$PROD_KEYSTORE_PASSWORD" >> $GITHUB_ENV
-            echo "SIGN_KEY_PASSWORD=$PROD_KEY_PASSWORD" >> $GITHUB_ENV
-          fi
+          test -n "$PROD_KEYSTORE"
+          echo "$PROD_KEYSTORE" | base64 -d > key.jks
+          echo "SIGN_KEYSTORE_FILE=key.jks" >> $GITHUB_ENV
+          echo "SIGN_KEY_ALIAS=$PROD_KEY_ALIAS" >> $GITHUB_ENV
+          echo "SIGN_KEYSTORE_PASSWORD=$PROD_KEYSTORE_PASSWORD" >> $GITHUB_ENV
+          echo "SIGN_KEY_PASSWORD=$PROD_KEY_PASSWORD" >> $GITHUB_ENV
 
       - name: Repack and resign
-        # Cargo already stripped the release binaries. Stripping again drops the LKM archive.
         run: |
           python3 repack_apk_multi.py repack \
             -b ${{ matrix.build_type }} \
@@ -347,115 +289,9 @@ jobs:
         uses: GeekyEggo/delete-artifact@v6
         with:
           name: Manager-gradle-${{ matrix.build_variant }}-${{ matrix.build_type }}
-        
-      # Installed Managers fetch "Manager-release" for in-app Beta updates, so the mobile
-      # artifact keeps that legacy name; wear gets its own artifact.
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.build_variant == 'wear' && format('Wear-Manager-{0}', matrix.build_type) || format('Manager-{0}', matrix.build_type) }}
+          name: Manager-${{ matrix.build_type }}
           path: dist/*.apk
-
-  telegram-bot-api:
-    name: Telegram Bot API
-    if: github.event_name != 'pull_request' && github.event_name != 'workflow_call'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-      - name: Clone Telegram Bot API
-        run: |
-          git clone --recursive https://github.com/tdlib/telegram-bot-api.git
-          git status telegram-bot-api >> telegram-bot-api-status
-      - name: Cache Bot API Binary
-        id: cache-bot-api
-        uses: actions/cache@v6.1.0
-        with:
-          path: telegram-bot-api-binary
-          key: CI-telegram-bot-api-${{ hashFiles('telegram-bot-api-status') }}
-      - name: Compile Telegram Bot API
-        if: steps.cache-bot-api.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install make git zlib1g-dev libssl-dev gperf cmake g++
-          cd telegram-bot-api
-          rm -rf build
-          mkdir build
-          cd build
-          cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX:PATH=.. ..
-          cmake --build . --target install -j$(nproc)
-          cd ../..
-          ls -l telegram-bot-api/bin/telegram-bot-api*
-          cp telegram-bot-api/bin/telegram-bot-api telegram-bot-api-binary
-      - name: Upload Binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: telegram-bot-api-binary
-          path: telegram-bot-api-binary
-
-  upload-telegram:
-    needs: [repack-manager, telegram-bot-api]
-    if: github.event_name != 'pull_request' && github.event_name != 'workflow_call'
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Setup need_upload
-        id: need_upload
-        run: |
-          if [ ! -z "${{ secrets.BOT_TOKEN }}" ]; then
-            echo "UPLOAD=true" >> $GITHUB_OUTPUT
-          else
-            echo "UPLOAD=false" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Determine topicid
-        id: determine
-        run: |
-          echo "topicid=${{ vars.MESSAGE_THREAD_ID }}" >> $GITHUB_OUTPUT
-
-          if [[ "${{ github.ref }}" != "refs/heads/main" && "${{ github.ref_type }}" != "tag" ]]; then
-            echo "topicid=${{ vars.MESSAGE_DEVELOPING_MANAGER_THREAD_ID }}" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Download Release artifact
-        uses: actions/download-artifact@v8
-        with:
-          pattern: "*Manager-release"
-          path: ./apk/release
-          merge-multiple: true
-        
-      - name: Download Debug artifact
-        uses: actions/download-artifact@v8
-        with:
-          pattern: "*Manager-debug"
-          path: ./apk/debug
-          merge-multiple: true
-
-
-      - name: Download Telegram Bot API Binary
-        uses: actions/download-artifact@v8
-        with:
-          name: telegram-bot-api-binary
-          path: .
-
-      - name: Upload to Telegram
-        if: steps.need_upload.outputs.UPLOAD == 'true'
-        env:
-          CHAT_ID: ${{ vars.CHAT_ID }}
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          MESSAGE_THREAD_ID: ${{ steps.determine.outputs.topicid }}
-          DEVELOPING_THREAD_ID: ${{ vars.MESSAGE_DEVELOPING_MANAGER_THREAD_ID }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          TITLE: Manager
-          BRANCH: ${{ github.ref_name }}
-        run: |
-          pip3 install pyTelegramBotAPI
-          export VERSION=$(git rev-list --count HEAD)
-          APK_RELEASE=apk/release/*.apk
-          APK_DEBUG=apk/debug/*.apk
-          chmod +x telegram-bot-api-binary
-          python3 $GITHUB_WORKSPACE/scripts/ksubot.py $APK_RELEASE $APK_DEBUG
