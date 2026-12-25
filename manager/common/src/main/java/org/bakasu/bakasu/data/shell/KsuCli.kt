@@ -174,7 +174,7 @@ class KsuCliRepository(context: Context) {
             .add("${getKsuDaemonPath()} debug get-sign ${shellQuote(packageResourcePath)}")
             .to(ArrayList<String>(), null).exec().out
         out.firstOrNull()?.trim()
-            .orEmpty() == "size: 0x377, hash: d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64"
+            .orEmpty() == "size: 0x37b, hash: a2f31a22b230695a4ef85f47df11651353074bb60bd6508711030bfcd802c89e"
     }
 
     suspend fun getFeatureStatus(feature: String): String = withContext(Dispatchers.IO) {
